@@ -1,0 +1,23 @@
+{
+  "id": "/",
+  "name": "Task Crumb",
+  "short_name": "Task Crumb",
+  "description": "ADHD atomic kanban with a flip focus timer and a mindful clock. Local-first.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone"],
+  "background_color": "#0b0d10",
+  "theme_color": "#12151b",
+  "categories": ["productivity", "utilities"],
+  "icons": [
+    { "src": "/icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "Mindful clock", "short_name": "Mindful", "url": "/?mindful=1" },
+    { "name": "Focus timer", "short_name": "Timer", "url": "/?timer=1" }
+  ]
+}

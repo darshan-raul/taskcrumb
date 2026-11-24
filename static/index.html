@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Task Crumb</title>
+  <meta name="description" content="ADHD atomic kanban with flip focus timer and mindful clock. Local-first." />
+  <meta name="theme-color" content="#12151b" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/icons/icon-192.png" />
+  <link rel="stylesheet" href="/app.css" />
+</head>
+<body>
+
+  <!-- ===================== TOP BAR ===================== -->
+  <header class="topbar">
+    <div class="brand">
+      <img class="brand-mark" src="/icons/icon.svg" alt="" />
+      <div>
+        <h1>TASK <span>CRUMB</span></h1>
+        <p class="tagline">Don't fight the mountain. Find the 2-minute doorknob.</p>
+      </div>
+    </div>
+
+    <div id="stats" class="stats" aria-live="polite"></div>
+
+    <div class="top-actions">
+      <button id="btn-mindful" class="btn btn-ghost" title="Mindful clock — watch time pass (M)">🌊 Mindful</button>
+      <button id="btn-flip" class="btn btn-ghost" title="Flip focus timer (T)">⏳ Timer</button>
+      <button id="btn-backup-pill" class="btn btn-ghost pill" title="Backups &amp; data"><span class="dot"></span><span id="backup-text">💾 …</span></button>
+      <button id="btn-sql" class="btn btn-ghost" title="Read-only SQL console">SQL</button>
+      <button id="btn-settings" class="btn btn-ghost" title="Settings">⚙</button>
+      <button id="btn-shortcuts" class="btn btn-ghost" title="Keyboard shortcuts (?)">?</button>
+    </div>
+  </header>
+
+  <div id="server-banner" class="banner hidden" role="alert">
+    Can't reach the local Task Crumb server. Start it with
+    <code>systemctl --user start taskcrumb</code> — retrying every few seconds…
+  </div>
+
+  <!-- ===================== QUICK CAPTURE ===================== -->
+  <section class="capture">
+    <form id="capture-form" autocomplete="off">
+      <label class="field">
+        <span class="field-prefix">TASK &gt;</span>
+        <input id="in-title" type="text" maxlength="500" placeholder="Brain dump a daunting task… (/ or N)" />
+      </label>
+      <label class="field field-amber">
+        <span class="field-prefix amber">⚡ 2-MIN START &gt;</span>
+        <input id="in-step" type="text" maxlength="500" placeholder="Absurdly tiny physical action (blank = auto-shrink)" />
+      </label>
+      <div class="capture-right">
+        <div class="swatches" id="capture-swatches" role="radiogroup" aria-label="Sticky colour"></div>
+        <button type="button" class="btn btn-ghost btn-quick" id="in-quick" aria-pressed="false" title="Whole thing takes ≤10 min → Quick Wins strip (Shift+Enter)">⚡ ≤10m</button>
+        <button type="submit" class="btn btn-amber">+ Drop sticky <kbd>Enter</kbd></button>
+      </div>
+    </form>
+  </section>
+
+  <!-- ===================== QUICK WINS STRIP ===================== -->
+  <section class="quick drop-col" data-col="quick" id="quick">
+    <header class="quick-head">
+      <div class="col-title"><span class="sq sq-quick"></span><h2 class="quick-h">⚡ QUICK WINS · ≤10 MIN</h2><span class="count quick-count" id="count-quick">0</span></div>
+      <span class="quick-note" id="quick-note">Whole task fits in one short timer. These never drift away — they get louder.</span>
+      <button class="btn btn-quick-solid btn-sm" data-action="blitz" id="btn-blitz" title="Start the oldest Quick Win on a timer, then chain to the next (B)">⚡ Blitz oldest</button>
+    </header>
+    <div class="q-list" id="col-quick"></div>
+  </section>
+
+  <!-- ===================== BOARD ===================== -->
+  <main id="board" class="board">
+    <section class="col drop-col" data-col="inbox">
+      <header class="col-head">
+        <div class="col-title"><span class="sq sq-slate"></span><h2>1. BRAIN DUMP</h2><span class="count" id="count-inbox">0</span></div>
+        <span class="col-note">No pressure</span>
+      </header>
+      <div class="col-list" id="col-inbox"></div>
+    </section>
+
+    <section class="col drop-col" data-col="next">
+      <header class="col-head">
+        <div class="col-title"><span class="sq sq-sky"></span><h2>2. NEXT TINY STEP</h2><span class="count sky" id="count-next">0 / 3</span></div>
+        <span class="col-note sky" id="cap-note">WIP cap 3</span>
+      </header>
+      <div id="wip-warning" class="wip-warning hidden">
+        <span>⚠ Overwhelm alert: over the cap</span>
+        <button class="linkish" data-action="trim">Trim to cap</button>
+      </div>
+      <div class="col-list" id="col-next"></div>
+    </section>
+
+    <section class="col col-focus drop-col" data-col="focus">
+      <header class="col-head">
+        <div class="col-title"><span class="focus-dot" id="focus-dot"></span><h2 class="amber">3. IN FLIGHT (NOW)</h2><span class="count amber" id="count-focus">0 / 1</span></div>
+        <span class="col-note amber">Single-thread</span>
+      </header>
+
+      <div class="mini-timer" id="mini-timer">
+        <div class="mini-head">
+          <span>🔥 Focus timer</span>
+          <span id="mini-label" class="mini-label"></span>
+        </div>
+        <div class="mini-body">
+          <div id="mini-display" class="mini-display">05:00</div>
+          <div class="mini-btns">
+            <button class="btn btn-amber btn-sm" data-mini="toggle" id="mini-toggle">START</button>
+            <button class="btn btn-ghost btn-sm" data-mini="reset" title="Reset">↺</button>
+            <button class="btn btn-ghost btn-sm" data-mini="open" title="Open flip timer (T)">⛶</button>
+          </div>
+        </div>
+        <div class="mini-presets">
+          <button data-min="2">2m</button><button data-min="5">5m</button><button data-min="15">15m</button><button data-min="25">25m</button>
+        </div>
+        <p class="mini-nudge">Rule: only the 2-minute step is required. Stopping after 5m is allowed.</p>
+      </div>
+
+      <div class="col-list" id="col-focus"></div>
+    </section>
+
+    <section class="col drop-col" data-col="done">
+      <header class="col-head">
+        <div class="col-title"><span class="sq sq-emerald"></span><h2 class="emerald">4. DOPAMINE PILE</h2><span class="count emerald" id="count-done">0</span></div>
+        <button class="linkish" data-action="archive" title="Hide done stickies (kept in history and stats; undoable)">Archive</button>
+      </header>
+      <div class="col-list" id="col-done"></div>
+    </section>
+  </main>
+
+  <!-- ===================== SOMEDAY DRAWER ===================== -->
+  <section class="someday drop-col" data-col="someday" id="someday">
+    <button class="someday-toggle" id="someday-toggle" aria-expanded="false">
+      <span>🌙 Someday</span><span class="count" id="count-someday">0</span>
+      <span class="someday-note" id="someday-note">Brain-dump items untouched for 7 days drift here. No guilt — they're parked, not failed.</span>
+      <span class="chev">▾</span>
+    </button>
+    <div class="someday-list hidden" id="someday-list"></div>
+  </section>
+
+  <!-- ===================== DECOMPOSER MODAL ===================== -->
+  <div id="modal-decomp" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="decomp-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div class="grow">
+          <span class="eyebrow amber">Atomic friction breaker</span>
+          <input id="decomp-title" class="title-input" maxlength="500" aria-label="Task title" />
+        </div>
+        <button class="icon-btn" data-close title="Close (Esc)">✕</button>
+      </div>
+
+      <div class="shrink-box">
+        <div class="shrink-head">
+          <span>🧠 Wall of Awful detector — make the first step tinier</span>
+          <div class="row-gap">
+            <button class="btn btn-ghost btn-xs" id="shrink-another" title="Another suggestion">🎲</button>
+            <button class="btn btn-amber btn-xs" id="shrink-apply">⚡ Insert as first step</button>
+          </div>
+        </div>
+        <p id="shrink-text" class="shrink-text"></p>
+      </div>
+
+      <label class="label">⚡ CURRENT 2-MINUTE STARTING POINT (THE DOORKNOB)</label>
+      <form id="doorknob-form" class="row-gap">
+        <input id="doorknob-input" class="input amber-text grow" maxlength="500" />
+        <button class="btn btn-sky btn-sm" type="submit">Update</button>
+      </form>
+
+      <div class="label-row">
+        <label class="label">SEQUENTIAL MICRO-STEPS <span class="dim">(double-click to edit)</span></label>
+        <span id="decomp-progress" class="emerald mono small">0/0 done</span>
+      </div>
+      <div id="decomp-steps" class="decomp-steps"></div>
+      <form id="add-step-form" class="row-gap mt">
+        <input id="add-step-input" class="input grow" maxlength="500" placeholder="Add next tiny physical step (e.g. 'Run npm test once')…" />
+        <button class="btn btn-ghost btn-sm emerald" type="submit">+ Step</button>
+      </form>
+
+      <div class="modal-foot">
+        <div class="row-gap">
+          <button class="linkish rose" id="decomp-delete">Delete sticky</button>
+          <div class="swatches" id="decomp-swatches" aria-label="Sticky colour"></div>
+        </div>
+        <button class="btn btn-ghost btn-sm" data-close>Done (Esc)</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================== SQL MODAL ===================== -->
+  <div id="modal-sql" class="modal hidden" role="dialog" aria-modal="true" aria-label="SQL console">
+    <div class="modal-card wide">
+      <div class="modal-head">
+        <div class="row-gap"><span class="badge emerald">SQLite · read-only</span><h3>Database inspector</h3></div>
+        <button class="icon-btn" data-close>✕</button>
+      </div>
+      <div class="sql-presets">
+        <span class="dim">Tables: tasks, micro_steps, task_events, time_logs, settings</span>
+        <div class="row-gap wrap">
+          <button class="btn btn-ghost btn-xs" data-sql="SELECT id, status, position, title, completed_at FROM tasks WHERE deleted_at IS NULL ORDER BY status, position;">tasks</button>
+          <button class="btn btn-ghost btn-xs" data-sql="SELECT s.id, t.title AS task, s.step_text, s.is_done, s.done_at FROM micro_steps s JOIN tasks t ON t.id = s.task_id ORDER BY s.task_id, s.sort_order;">micro_steps</button>
+          <button class="btn btn-ghost btn-xs" data-sql="SELECT e.at, e.task_id, t.title, e.event, e.from_status, e.to_status FROM task_events e LEFT JOIN tasks t ON t.id = e.task_id ORDER BY e.id DESC LIMIT 100;">events</button>
+          <button class="btn btn-ghost btn-xs" data-sql="SELECT date(l.started_at,'localtime') AS day, t.title, l.kind, SUM(l.seconds)/60 AS minutes FROM time_logs l LEFT JOIN tasks t ON t.id = l.task_id GROUP BY day, l.task_id, l.kind ORDER BY day DESC;">time per day</button>
+          <button class="btn btn-ghost btn-xs" data-sql="SELECT date(completed_at,'localtime') AS day, COUNT(*) AS done FROM tasks WHERE completed_at IS NOT NULL AND deleted_at IS NULL GROUP BY day ORDER BY day DESC;">done per day</button>
+          <button class="btn btn-ghost btn-xs" data-sql="SELECT t.title, ROUND(julianday(MIN(d.at)) - julianday(MIN(q.at)), 1) AS days_waited FROM tasks t JOIN task_events q ON q.task_id = t.id AND q.to_status = 'quick' JOIN task_events d ON d.task_id = t.id AND d.from_status = 'quick' AND d.to_status = 'done' GROUP BY t.id ORDER BY days_waited DESC;">quick wins: days waited</button>
+        </div>
+      </div>
+      <div class="row-gap mt">
+        <textarea id="sql-input" rows="3" class="input mono grow emerald-text" spellcheck="false">SELECT id, status, position, title, completed_at FROM tasks WHERE deleted_at IS NULL ORDER BY status, position;</textarea>
+        <button class="btn btn-sky" id="sql-run" title="Ctrl+Enter">RUN ▶</button>
+      </div>
+      <div id="sql-out" class="sql-out"><p class="dim">Run a query to inspect rows. Writes are blocked here — use the board.</p></div>
+    </div>
+  </div>
+
+  <!-- ===================== SETTINGS MODAL ===================== -->
+  <div id="modal-settings" class="modal hidden" role="dialog" aria-modal="true" aria-label="Settings">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>⚙ Settings &amp; data</h3>
+        <button class="icon-btn" data-close>✕</button>
+      </div>
+
+      <div class="settings-grid">
+        <label>Someday drift (days untouched, 0 = never)<input type="number" min="0" max="365" data-setting="someday_days" class="input" /></label>
+        <label>Next Tiny Step WIP cap<input type="number" min="1" max="10" data-setting="next_cap" class="input" /></label>
+        <label>Default timer (minutes)<input type="number" min="1" max="60" data-setting="timer_minutes" class="input" /></label>
+        <label>Mindful chime every (minutes, 0 = off)<input type="number" min="0" max="120" data-setting="chime_minutes" class="input" /></label>
+        <label>Quick Win timer (minutes)<input type="number" min="1" max="15" data-setting="quick_minutes" class="input" /></label>
+        <label>Quick Wins glow after (days waiting)<input type="number" min="1" max="30" data-setting="quick_nag_days" class="input" /></label>
+        <label class="check"><input type="checkbox" data-setting="tick" /> Ticking sound</label>
+        <label class="check"><input type="checkbox" data-setting="reduce_motion" /> Reduce motion (no tilt, no flip animation, no pulsing)</label>
+      </div>
+
+      <h4 class="section-title">💾 Your data</h4>
+      <div id="data-info" class="data-info mono small"></div>
+      <div class="row-gap wrap mt">
+        <button class="btn btn-ghost btn-sm" id="btn-backup-now">Back up now</button>
+        <a class="btn btn-ghost btn-sm emerald" href="/api/export" download>Export .sqlite</a>
+        <label class="btn btn-ghost btn-sm sky file-btn">Import .sqlite (merge)
+          <input type="file" id="import-file" accept=".sqlite,.db,.sqlite3" hidden />
+        </label>
+      </div>
+      <p class="dim small mt">Import merges tasks from a Task Crumb export — including files from the old single-HTML version — into your board. A backup is taken first.</p>
+    </div>
+  </div>
+
+  <!-- ===================== SHORTCUTS MODAL ===================== -->
+  <div id="modal-keys" class="modal hidden" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts">
+    <div class="modal-card narrow">
+      <div class="modal-head">
+        <h3 class="mono">⌨ Cockpit ergonomics</h3>
+        <button class="icon-btn" data-close>✕</button>
+      </div>
+      <dl class="keys">
+        <dt>Capture a task</dt><dd><kbd>/</kbd> <kbd>N</kbd> <kbd>Ctrl K</kbd></dd>
+        <dt>Select sticky</dt><dd><kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd> or <kbd>H J K L</kbd></dd>
+        <dt>Reorder in column</dt><dd><kbd>Shift ↑</kbd> <kbd>Shift ↓</kbd></dd>
+        <dt>Move to column</dt><dd><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> <kbd>4</kbd> · <kbd>0</kbd> Someday</dd>
+        <dt>Move to Quick Wins</dt><dd><kbd>5</kbd> or <kbd>Q</kbd></dd>
+        <dt>Capture as Quick Win</dt><dd><kbd>Shift Enter</kbd></dd>
+        <dt>Blitz oldest Quick Win</dt><dd><kbd>B</kbd></dd>
+        <dt>Tick off current step</dt><dd><kbd>X</kbd></dd>
+        <dt>Shrink / break down</dt><dd><kbd>S</kbd> or <kbd>Enter</kbd></dd>
+        <dt>Flip timer for step</dt><dd><kbd>T</kbd></dd>
+        <dt>Start / pause timer</dt><dd><kbd>Space</kbd></dd>
+        <dt>Mindful clock</dt><dd><kbd>M</kbd></dd>
+        <dt>Delete sticky</dt><dd><kbd>Del</kbd></dd>
+        <dt>Undo last action</dt><dd><kbd>Ctrl Z</kbd> <kbd>U</kbd></dd>
+        <dt>Close</dt><dd><kbd>Esc</kbd></dd>
+      </dl>
+      <p class="dim small mt">In the timer: <kbd>Space</kbd> start/pause · <kbd>D</kbd> step done · <kbd>←</kbd><kbd>→</kbd> ±1 min · <kbd>R</kbd> reset · <kbd>F</kbd> fullscreen · <kbd>Tab</kbd> focus/mindful · <kbd>Esc</kbd> close (keeps running)</p>
+    </div>
+  </div>
+
+  <!-- ===================== FLIP TIMER OVERLAY ===================== -->
+  <div id="flip-overlay" class="flip-overlay hidden" data-theme="coral" data-mode="focus" role="dialog" aria-modal="true" aria-label="Flip timer">
+    <div class="ov-top">
+      <div class="ov-tabs" role="tablist">
+        <button data-ov="mode" data-mode="focus" role="tab">⏳ Focus</button>
+        <button data-ov="mode" data-mode="mindful" role="tab">🌊 Mindful</button>
+      </div>
+      <div class="ov-label" id="ov-label"></div>
+      <button class="ov-icon" data-ov="close" title="Close (Esc) — timer keeps running">✕</button>
+    </div>
+
+    <div class="flip-row" aria-live="off">
+      <div class="flip" id="flip-a"></div>
+      <div class="flip" id="flip-b"></div>
+    </div>
+
+    <div class="ov-sub" id="ov-sub"></div>
+    <div class="ov-prompt hidden" id="ov-prompt"></div>
+
+    <div class="ov-controls">
+      <div class="ov-row">
+        <button class="ov-icon big" data-ov="toggle" id="ov-toggle" title="Start / pause (Space)"></button>
+        <button class="ov-icon" data-ov="reset" title="Reset (R)">
+          <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7" /><path d="M3 4v5h5" /></svg>
+        </button>
+        <button class="ov-chip focus-only" data-ov="plus5" title="Add 5 minutes">+5m</button>
+        <button class="ov-chip focus-only" data-ov="stepdone" id="ov-stepdone" title="Mark this micro-step done (D)">✓ Step done</button>
+      </div>
+
+      <div class="ov-slider focus-only">
+        <div class="ov-ticks"><span>01</span><span>15</span><span>30</span><span>45</span><span>60</span></div>
+        <input type="range" min="1" max="60" step="1" id="ov-minutes" aria-label="Minutes" />
+      </div>
+      <div class="ov-slider mindful-only">
+        <div class="ov-chimes" id="ov-chimes">
+          <span>chime</span>
+          <button data-chime="0">off</button><button data-chime="5">5</button><button data-chime="10">10</button><button data-chime="15">15</button><button data-chime="30">30</button>
+        </div>
+      </div>
+      <div class="ov-slider">
+        <input type="range" min="0" max="100" step="1" id="ov-volume" aria-label="Volume" />
+      </div>
+
+      <div class="ov-row">
+        <button class="ov-icon" data-ov="tick" id="ov-tick" title="Ticking sound">
+          <svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z" class="fill" /><path d="M17 9a4 4 0 0 1 0 6" class="snd" /><path d="M19.5 6.5a8 8 0 0 1 0 11" class="snd" /><path d="M16 9l6 6M22 9l-6 6" class="mute" /></svg>
+        </button>
+        <button class="ov-icon" data-ov="theme" title="Colour theme">
+          <svg viewBox="0 0 24 24"><path class="fill" d="M12 3a9 9 0 0 0 0 18c1.7 0 2-1.2 1.3-2.2-.7-1-.2-2.3 1.1-2.3H17a4 4 0 0 0 4-4c0-5-4-9.5-9-9.5z" /><circle cx="7.5" cy="11" r="1.4" class="hole" /><circle cx="10.5" cy="7" r="1.4" class="hole" /><circle cx="15" cy="7.5" r="1.4" class="hole" /></svg>
+        </button>
+        <button class="ov-icon" data-ov="noise" id="ov-noise" title="Brown noise">
+          <svg viewBox="0 0 24 24"><path d="M9 18V5l11-2v13" /><circle cx="6" cy="18" r="3" class="fill" /><circle cx="17" cy="16" r="3" class="fill" /></svg>
+        </button>
+        <button class="ov-icon" data-ov="fullscreen" title="Fullscreen (F)">
+          <svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" /></svg>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
