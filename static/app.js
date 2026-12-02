@@ -35,6 +35,7 @@ const state = {
   undo: null,
   serverDown: false,
   prompt: null, // overlay prompt after time-up / step-done
+  historyScope: 'archived',
 };
 
 function fmtDur(sec) {
@@ -198,9 +199,12 @@ function render() {
   }
   renderQuick(g.quick);
   renderSomeday(g.someday);
+  renderUpcoming(b.upcoming || []);
   renderStats(b.stats, b.status);
   updateMini();
   if (state.modalTaskId) renderDecomp();
+  if (!$('#modal-review').classList.contains('hidden')) safe(loadReview)();
+  if (!$('#modal-history').classList.contains('hidden')) safe(loadHistory)();
   if (!$('#flip-overlay').classList.contains('hidden')) renderOverlay();
 }
 
@@ -262,7 +266,7 @@ function cardHtml(t) {
 
   return `
     <article class="${cls}" draggable="true" data-id="${t.id}">
-      <div class="card-top"><span class="card-id">#${t.id}</span><div class="card-moves">${moves}</div></div>
+      <div class="card-top"><span class="card-id">#${t.id}${t.repeat ? ` <span class="badge-repeat" title="Repeats ${esc(t.repeat)}">↻ ${esc(t.repeat)}</span>` : ''}</span><div class="card-moves">${moves}</div></div>
       <h3 class="card-title">${esc(t.title)}</h3>
       ${body}
       <div class="card-foot">
@@ -298,6 +302,7 @@ function quickHtml(t) {
       </div>
       <div class="q-meta">
         <span class="age ${level ? `age-${level}` : ''}" title="In Quick Wins since ${esc(fmtWhen(t.status_changed_at))}">${esc(ageText)}</span>
+        ${t.repeat ? `<span class="badge-repeat" title="Repeats ${esc(t.repeat)}">↻ ${esc(t.repeat)}</span>` : ''}
         ${step ? `<span class="q-step" title="${esc(step.step_text)}">· ${esc(short(step.step_text, 40))}</span>` : ''}
         <span class="grow"></span>
         ${t.spent_seconds > 0 ? `<span class="spent" title="Time logged">⏱ ${esc(fmtDur(t.spent_seconds))}</span>` : ''}
@@ -345,6 +350,20 @@ function renderSomeday(list) {
     : `<div class="dim small mono">Nothing parked.</div>`;
 }
 
+function renderUpcoming(list) {
+  const wrap = $('#upcoming');
+  wrap.classList.toggle('hidden', !list.length);
+  $('#count-upcoming').textContent = list.length;
+  $('#upcoming-list').innerHTML = list.map(t => `
+    <div class="someday-item" data-id="${t.id}">
+      <span class="upcoming-date">${esc(t.available_on)}</span>
+      <span class="t" title="${esc(t.title)}">${esc(t.title)}</span>
+      <span class="badge-repeat">↻ ${esc(t.repeat || '')}</span>
+      <button data-action="surface" title="Bring onto the board today">↗ Now</button>
+      <button class="del" data-action="delete" title="Delete (undoable)">✕</button>
+    </div>`).join('');
+}
+
 function renderStats(s, status) {
   const streak = s.streak_days > 0
     ? `<span class="stat hot" title="Consecutive days with at least one completion">🔥 <b>${s.streak_days}</b>-day streak</span>`
@@ -352,8 +371,8 @@ function renderStats(s, status) {
   $('#stats').innerHTML = `
     ${streak}
     <span class="stat good">✓ <b>${s.done_today}</b> today</span>
-    <span class="stat">· <b>${s.steps_today}</b> steps</span>
-    ${s.quick_today ? `<span class="stat" title="Quick Wins banked today">· ⚡ <b>${s.quick_today}</b> quick</span>` : ''}
+    <span class="stat"><b>${s.steps_today}</b> step${s.steps_today === 1 ? '' : 's'}</span>
+    ${s.quick_today ? `<span class="stat" title="Quick Wins banked today">⚡ <b>${s.quick_today}</b> quick</span>` : ''}
     <span class="stat"><b>${s.done_week}</b> this week</span>
     <span class="stat" title="Focus timer time logged today">⏱ <b>${esc(fmtDur(s.focus_seconds_today))}</b> focused</span>`;
 
@@ -383,12 +402,14 @@ function select(id, scroll = false) {
 // -------------------------------------------------------------------------
 // 4. TASK ACTIONS
 // -------------------------------------------------------------------------
-async function createTask(title, firstStep, color, quick = false) {
+async function createTask(title, firstStep, color, quick = false, repeat = '') {
   const clean = title.trim();
   if (!clean) return;
   // A quick win is already tiny: no auto-generated "first step" unless you typed one.
   const steps = quick ? (firstStep.trim() ? [firstStep.trim()] : []) : [firstStep.trim() || autoStart(clean)];
-  const r = await api('POST', '/api/tasks', { title: clean, color, steps, status: quick ? 'quick' : 'inbox' });
+  const body = { title: clean, color, steps, status: quick ? 'quick' : 'inbox' };
+  if (repeat) body.repeat = repeat;
+  const r = await api('POST', '/api/tasks', body);
   state.selectedId = r.id;
   await refresh();
   toast(quick ? '⚡ Quick win added — it stays in sight until it’s done.' : '⚡ Sticky dropped into Brain Dump', quick ? 'emerald' : 'amber');
@@ -400,6 +421,10 @@ async function moveTask(id, status, index) {
   if (t.status === status && index === undefined) return;
   const r = await api('POST', `/api/tasks/${id}/move`, index === undefined ? { status } : { status, index });
   const undo = async () => {
+    if (r.spawned_id) {
+      await api('POST', `/api/tasks/${r.spawned_id}/delete`);
+      await api('PATCH', `/api/tasks/${id}`, { repeat: r.repeat, repeat_target: r.repeat_target });
+    }
     await api('POST', `/api/tasks/${id}/move`, { status: r.from, index: r.from_index });
     for (const b of r.bumped) await api('POST', `/api/tasks/${b}/move`, { status: 'focus' });
     await refresh();
@@ -408,13 +433,16 @@ async function moveTask(id, status, index) {
   await refresh();
   if (r.bumped.length) toast('Single-thread focus: the previous sticky went back to the top of Next.', 'sky');
   if (status === 'done' && r.from !== 'done') {
-    toast(`🎉 Dopamine hit! #${id} banked.`, 'emerald', { label: 'Undo', fn: undo });
+    const msg = r.spawned_id
+      ? `🎉 Banked! Next ${r.repeat} routine scheduled for ${r.available_on}.`
+      : `🎉 Dopamine hit! #${id} banked.`;
+    toast(msg, 'emerald', { label: 'Undo', fn: undo });
     if (T.taskId === id) await finishSession(true);
   }
 }
 
 async function deleteTask(id) {
-  const t = findTask(id);
+  const t = findTask(id) || state.board?.upcoming?.find(x => x.id === id) || null;
   if (!t) return;
   await api('POST', `/api/tasks/${id}/delete`);
   if (state.selectedId === id) state.selectedId = null;
@@ -604,11 +632,12 @@ function initCapture() {
     renderSwatches($('#capture-swatches'), c, null);
   });
   const submit = safe(async quick => {
-    const title = $('#in-title'), step = $('#in-step');
+    const title = $('#in-title'), step = $('#in-step'), rep = $('#in-repeat');
     if (!title.value.trim()) return title.focus();
-    await createTask(title.value, step.value, state.color, quick); // throws → text is kept
+    await createTask(title.value, step.value, state.color, quick, rep.value); // throws → text is kept
     title.value = '';
     step.value = '';
+    rep.value = '';
     title.focus();
   });
   $('#capture-form').addEventListener('submit', e => {
@@ -633,7 +662,7 @@ function setQuickCapture(on) {
     : 'Brain dump a daunting task… (/ or N)';
   $('#in-step').placeholder = on
     ? 'Optional: first move (quick wins don’t need one)'
-    : 'Absurdly tiny physical action (blank = auto-shrink)';
+    : 'Tiny 2-min physical action (blank = auto)';
 }
 
 function renderSwatches(el, current, onPick) {
@@ -711,6 +740,10 @@ function renderDecomp() {
         </div>`).join('')
     : `<p class="dim small mono">No steps yet. Add tiny 2-minute physical actions below.</p>`;
   renderSwatches($('#decomp-swatches'), t.color, safe(c => act('PATCH', `/api/tasks/${t.id}`, { color: c })));
+  const rep = $('#decomp-repeat'), repTarget = $('#decomp-repeat-target');
+  rep.value = t.repeat || '';
+  repTarget.value = t.repeat_target || (t.status === 'quick' ? 'quick' : 'next');
+  repTarget.disabled = !t.repeat;
 }
 
 function initDecomp() {
@@ -746,6 +779,14 @@ function initDecomp() {
   $('#decomp-title').addEventListener('change', safe(async e => {
     const v = e.target.value.trim();
     if (v && state.modalTaskId) await act('PATCH', `/api/tasks/${state.modalTaskId}`, { title: v });
+  }));
+  $('#decomp-repeat').addEventListener('change', safe(async e => {
+    if (!state.modalTaskId) return;
+    await act('PATCH', `/api/tasks/${state.modalTaskId}`, { repeat: e.target.value });
+  }));
+  $('#decomp-repeat-target').addEventListener('change', safe(async e => {
+    if (!state.modalTaskId) return;
+    await act('PATCH', `/api/tasks/${state.modalTaskId}`, { repeat_target: e.target.value });
   }));
   $('#decomp-delete').addEventListener('click', safe(() => state.modalTaskId && deleteTask(state.modalTaskId)));
 
@@ -1820,6 +1861,8 @@ function initKeyboard() {
     if (k === '?') return run(() => openModal('modal-keys'));
     if (k === ' ') return run(toggleFocus);
     if (lower === 'm') return run(() => openOverlay('mindful'));
+    if (lower === 'r') return run(openReview);
+    if (lower === 'f') return run(openHistory);
     if (lower === 'u') return run(runUndo);
     if (e.shiftKey && (k === 'ArrowUp' || k === 'K')) return run(() => reorderSelected(-1));
     if (e.shiftKey && (k === 'ArrowDown' || k === 'J')) return run(() => reorderSelected(1));
@@ -1868,11 +1911,14 @@ function initBoard() {
       case 'step-done': await setStepDone(Number(btn.dataset.step), true); break;
       case 'trim': await trimNext(); break;
       case 'archive': await archiveDone(); break;
+      case 'surface': await act('POST', `/api/tasks/${id}/surface`); break;
+      case 'history': safe(openHistory)(); break;
     }
   });
   $('#board').addEventListener('click', handle);
   $('#quick').addEventListener('click', handle);
   $('#someday-list').addEventListener('click', handle);
+  $('#upcoming-list').addEventListener('click', handle);
   $('#quick').addEventListener('dblclick', e => {
     const card = e.target.closest('.card');
     if (card && !e.target.closest('button')) openDecomp(Number(card.dataset.id));
@@ -1897,11 +1943,20 @@ function initBoard() {
   setOpen(open);
   toggle.addEventListener('click', () => setOpen(toggle.getAttribute('aria-expanded') !== 'true'));
 
+  const upToggle = $('#upcoming-toggle');
+  upToggle.addEventListener('click', () => {
+    const next = upToggle.getAttribute('aria-expanded') !== 'true';
+    upToggle.setAttribute('aria-expanded', String(next));
+    $('#upcoming-list').classList.toggle('hidden', !next);
+  });
+
   // modals: backdrop + [data-close]
   $$('.modal').forEach(m => m.addEventListener('click', e => {
     if (e.target === m || e.target.closest('[data-close]')) closeModal(m.id);
   }));
 
+  $('#btn-review').addEventListener('click', safe(openReview));
+  $('#btn-history').addEventListener('click', safe(openHistory));
   $('#btn-mindful').addEventListener('click', () => openOverlay('mindful'));
   $('#btn-flip').addEventListener('click', () => { autoBind(); openOverlay('focus'); });
   $('#btn-settings').addEventListener('click', openSettings);
@@ -1912,6 +1967,175 @@ function initBoard() {
   document.addEventListener('pointerdown', () => audio.unlock());
 }
 
+// -------------------------------------------------------------------------
+// 15b. DAILY REVIEW, HISTORY SEARCH & LIVE SYNC
+// -------------------------------------------------------------------------
+async function openReview() {
+  openModal('modal-review');
+  await loadReview();
+}
+
+async function loadReview() {
+  const data = await api('GET', '/api/review');
+  const s = data.stats;
+  const doneList = data.completed_today || [];
+  const focus = data.current_focus;
+  const candidates = data.candidates || [];
+  $('#review-body').innerHTML = `
+    <div class="review-stats">
+      <div class="rstat"><b class="emerald">${s.done_today}</b><span>task${s.done_today === 1 ? '' : 's'} today</span></div>
+      <div class="rstat"><b>${s.steps_today}</b><span>step${s.steps_today === 1 ? '' : 's'} ticked</span></div>
+      <div class="rstat"><b>${esc(fmtDur(s.focus_seconds_today))}</b><span>focused</span></div>
+      <div class="rstat"><b class="amber">${s.streak_days}d</b><span>streak</span></div>
+    </div>
+
+    <div class="review-sec">
+      <div class="review-head">
+        <h4>Completed today (${doneList.length})</h4>
+        ${data.done_unarchived > 0 ? `<button class="btn btn-ghost btn-xs emerald" data-rev="archive">Archive ${data.done_unarchived} done</button>` : ''}
+      </div>
+      <div class="review-list">
+        ${doneList.length ? doneList.map(t => `
+          <div class="review-item">
+            <span class="emerald">✓</span>
+            <div class="grow">
+              <span class="title">${esc(t.title)}</span>
+              <span class="sub">${esc(fmtWhen(t.completed_at))}${t.spent_seconds > 0 ? ` · ⏱ ${esc(fmtDur(t.spent_seconds))}` : ''}${t.archived_at ? ' · archived' : ''}</span>
+            </div>
+          </div>`).join('') : '<p class="dim small mono">Nothing banked today yet — even one 2-minute step counts.</p>'}
+      </div>
+    </div>
+
+    <div class="review-sec">
+      <div class="review-head"><h4>Next doorknob (In Flight)</h4></div>
+      ${focus ? `
+        <div class="review-item">
+          <span class="amber">🔥</span>
+          <div class="grow">
+            <span class="title">${esc(focus.title)}</span>
+            <span class="sub">${focus.first_step ? `⚡ ${esc(focus.first_step)}` : 'No open step yet'}</span>
+          </div>
+          <span class="review-tag amber">In Flight</span>
+        </div>` : '<p class="dim small mono">Nothing in Flight right now — pick one below so tomorrow starts easy.</p>'}
+      ${candidates.length ? `
+        <div class="review-list mt">
+          ${candidates.map(c => `
+            <div class="review-item">
+              <span class="review-tag">${esc(c.status)}</span>
+              <div class="grow">
+                <span class="title">${esc(c.title)}</span>
+                ${c.first_step ? `<span class="sub">⚡ ${esc(c.first_step)}</span>` : ''}
+              </div>
+              <button class="btn btn-amber btn-xs" data-rev="focus" data-id="${c.id}">⚡ Set In Flight</button>
+            </div>`).join('')}
+        </div>` : ''}
+    </div>`;
+}
+
+function initReview() {
+  $('#review-body').addEventListener('click', safe(async e => {
+    const btn = e.target.closest('[data-rev]');
+    if (!btn) return;
+    if (btn.dataset.rev === 'archive') {
+      await archiveDone();
+      await loadReview();
+    } else if (btn.dataset.rev === 'focus') {
+      await moveTask(Number(btn.dataset.id), 'focus');
+      await loadReview();
+    }
+  }));
+}
+
+async function openHistory() {
+  openModal('modal-history');
+  await loadHistory();
+  requestAnimationFrame(() => $('#history-search').focus());
+}
+
+async function loadHistory() {
+  const q = $('#history-search').value.trim();
+  const scope = state.historyScope;
+  const params = new URLSearchParams({ q, scope, limit: '100' });
+  const data = await api('GET', `/api/history?${params}`);
+  const rows = data.tasks || [];
+  $('#history-meta').textContent = `${data.total} matching${data.total > rows.length ? ` (showing ${rows.length})` : ''}`;
+  $('#history-list').innerHTML = rows.length ? rows.map(t => {
+    const when = fmtWhen(t.archived_at || t.completed_at || t.updated_at);
+    const actBtn = t.archived_at
+      ? `<button class="btn btn-ghost btn-xs emerald" data-hact="unarchive" data-id="${t.id}">↩ Restore to Done</button>`
+      : t.status === 'done'
+        ? `<button class="btn btn-ghost btn-xs sky" data-hact="reopen" data-id="${t.id}">↩ Reopen</button>`
+        : `<button class="btn btn-ghost btn-xs" data-hact="open" data-id="${t.id}">Open</button>`;
+    return `
+      <div class="history-item">
+        <div class="grow">
+          <div class="title">#${t.id} ${esc(t.title)}</div>
+          <div class="meta">
+            <span>${esc(t.archived_at ? 'archived' : t.status)}</span>
+            <span>${esc(when)}</span>
+            ${t.step_count ? `<span>${t.step_done_count}/${t.step_count} steps</span>` : ''}
+            ${t.spent_seconds > 0 ? `<span>⏱ ${esc(fmtDur(t.spent_seconds))}</span>` : ''}
+            ${t.repeat ? `<span class="badge-repeat">↻ ${esc(t.repeat)}</span>` : ''}
+          </div>
+        </div>
+        ${actBtn}
+      </div>`;
+  }).join('') : `<p class="dim small mono">${q ? 'No stickies match that search.' : 'Nothing here yet.'}</p>`;
+}
+
+function initHistory() {
+  let timer = null;
+  $('#history-search').addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => safe(loadHistory)(), 180);
+  });
+  $('#history-scope').addEventListener('click', safe(async e => {
+    const btn = e.target.closest('button[data-scope]');
+    if (!btn) return;
+    state.historyScope = btn.dataset.scope;
+    $$('#history-scope button').forEach(b => b.classList.toggle('on', b === btn));
+    await loadHistory();
+  }));
+  $('#history-list').addEventListener('click', safe(async e => {
+    const btn = e.target.closest('[data-hact]');
+    if (!btn) return;
+    const id = Number(btn.dataset.id);
+    switch (btn.dataset.hact) {
+      case 'unarchive':
+        await act('POST', '/api/tasks/unarchive', { ids: [id] });
+        toast(`Restored #${id} to Dopamine Pile.`, 'emerald');
+        break;
+      case 'reopen':
+        await moveTask(id, 'inbox');
+        await loadHistory();
+        break;
+      case 'open':
+        closeModal('modal-history');
+        openDecomp(id);
+        break;
+    }
+  }));
+}
+
+function initLiveSync() {
+  if (typeof EventSource === 'undefined') return;
+  let syncTimer = null;
+  let stale = false;
+  const trigger = () => {
+    if (document.hidden) { stale = true; return; }
+    clearTimeout(syncTimer);
+    syncTimer = setTimeout(() => safe(refresh)(), 150);
+  };
+  const es = new EventSource('/api/events');
+  es.addEventListener('board', trigger);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && stale) {
+      stale = false;
+      safe(refresh)();
+    }
+  });
+}
+
 async function boot() {
   loadTimer();
   initBoard();
@@ -1919,9 +2143,12 @@ async function boot() {
   initCapture();
   initDecomp();
   initSettingsAndData();
+  initReview();
+  initHistory();
   initMini();
   initOverlay();
   initKeyboard();
+  initLiveSync();
   setInterval(loop, LOOP_MS);
   setInterval(() => { if (!state.serverDown) safe(refresh)(); }, 5 * 60 * 1000); // keep stats/someday fresh
 

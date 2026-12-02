@@ -26,6 +26,8 @@
     <div id="stats" class="stats" aria-live="polite"></div>
 
     <div class="top-actions">
+      <button id="btn-review" class="btn btn-ghost" title="Daily wind-down review (R)">🌅 Review</button>
+      <button id="btn-history" class="btn btn-ghost" title="Search &amp; archived history (F)">📚 History</button>
       <button id="btn-mindful" class="btn btn-ghost" title="Mindful clock — watch time pass (M)">🌊 Mindful</button>
       <button id="btn-flip" class="btn btn-ghost" title="Flip focus timer (T)">⏳ Timer</button>
       <button id="btn-backup-pill" class="btn btn-ghost pill" title="Backups &amp; data"><span class="dot"></span><span id="backup-text">💾 …</span></button>
@@ -49,10 +51,16 @@
       </label>
       <label class="field field-amber">
         <span class="field-prefix amber">⚡ 2-MIN START &gt;</span>
-        <input id="in-step" type="text" maxlength="500" placeholder="Absurdly tiny physical action (blank = auto-shrink)" />
+        <input id="in-step" type="text" maxlength="500" placeholder="Tiny 2-min physical action (blank = auto)" />
       </label>
       <div class="capture-right">
         <div class="swatches" id="capture-swatches" role="radiogroup" aria-label="Sticky colour"></div>
+        <select id="in-repeat" class="select-compact" aria-label="Repeat schedule" title="Repeat when completed">
+          <option value="">Once</option>
+          <option value="daily">↻ Daily</option>
+          <option value="weekdays">↻ Weekdays</option>
+          <option value="weekly">↻ Weekly</option>
+        </select>
         <button type="button" class="btn btn-ghost btn-quick" id="in-quick" aria-pressed="false" title="Whole thing takes ≤10 min → Quick Wins strip (Shift+Enter)">⚡ ≤10m</button>
         <button type="submit" class="btn btn-amber">+ Drop sticky <kbd>Enter</kbd></button>
       </div>
@@ -122,7 +130,10 @@
     <section class="col drop-col" data-col="done">
       <header class="col-head">
         <div class="col-title"><span class="sq sq-emerald"></span><h2 class="emerald">4. DOPAMINE PILE</h2><span class="count emerald" id="count-done">0</span></div>
-        <button class="linkish" data-action="archive" title="Hide done stickies (kept in history and stats; undoable)">Archive</button>
+        <div class="row-gap">
+          <button class="linkish" data-action="history" title="Search archived &amp; done stickies (F)">History</button>
+          <button class="linkish" data-action="archive" title="Hide done stickies (kept in history and stats; undoable)">Archive</button>
+        </div>
       </header>
       <div class="col-list" id="col-done"></div>
     </section>
@@ -136,6 +147,16 @@
       <span class="chev">▾</span>
     </button>
     <div class="someday-list hidden" id="someday-list"></div>
+  </section>
+
+  <!-- ===================== UPCOMING ROUTINES ===================== -->
+  <section class="someday upcoming hidden" id="upcoming">
+    <button class="someday-toggle" id="upcoming-toggle" aria-expanded="false">
+      <span>↻ Upcoming routines</span><span class="count" id="count-upcoming">0</span>
+      <span class="someday-note">Completed routines wait quietly until their next date — no overdue badges.</span>
+      <span class="chev">▾</span>
+    </button>
+    <div class="someday-list hidden" id="upcoming-list"></div>
   </section>
 
   <!-- ===================== DECOMPOSER MODAL ===================== -->
@@ -175,6 +196,21 @@
         <input id="add-step-input" class="input grow" maxlength="500" placeholder="Add next tiny physical step (e.g. 'Run npm test once')…" />
         <button class="btn btn-ghost btn-sm emerald" type="submit">+ Step</button>
       </form>
+
+      <div class="repeat-row">
+        <label class="label inline-label" for="decomp-repeat">↻ ROUTINE REPEAT</label>
+        <select id="decomp-repeat" class="select-compact">
+          <option value="">Once (no repeat)</option>
+          <option value="daily">Daily</option>
+          <option value="weekdays">Weekdays (Mon–Fri)</option>
+          <option value="weekly">Weekly</option>
+        </select>
+        <select id="decomp-repeat-target" class="select-compact" aria-label="Respawn column">
+          <option value="quick">→ Quick Wins</option>
+          <option value="next">→ Next Tiny Step</option>
+          <option value="inbox">→ Brain Dump</option>
+        </select>
+      </div>
 
       <div class="modal-foot">
         <div class="row-gap">
@@ -264,11 +300,50 @@
         <dt>Flip timer for step</dt><dd><kbd>T</kbd></dd>
         <dt>Start / pause timer</dt><dd><kbd>Space</kbd></dd>
         <dt>Mindful clock</dt><dd><kbd>M</kbd></dd>
+        <dt>Daily wind-down review</dt><dd><kbd>R</kbd></dd>
+        <dt>Search &amp; archived history</dt><dd><kbd>F</kbd></dd>
         <dt>Delete sticky</dt><dd><kbd>Del</kbd></dd>
         <dt>Undo last action</dt><dd><kbd>Ctrl Z</kbd> <kbd>U</kbd></dd>
         <dt>Close</dt><dd><kbd>Esc</kbd></dd>
       </dl>
       <p class="dim small mt">In the timer: <kbd>Space</kbd> start/pause · <kbd>D</kbd> step done · <kbd>←</kbd><kbd>→</kbd> ±1 min · <kbd>R</kbd> reset · <kbd>F</kbd> fullscreen · <kbd>Tab</kbd> focus/mindful · <kbd>Esc</kbd> close (keeps running)</p>
+    </div>
+  </div>
+
+  <!-- ===================== DAILY REVIEW MODAL ===================== -->
+  <div id="modal-review" class="modal hidden" role="dialog" aria-modal="true" aria-label="Daily review">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div>
+          <span class="eyebrow emerald">End-of-day wind-down</span>
+          <h3>🌅 Today’s wins &amp; tomorrow’s doorknob</h3>
+        </div>
+        <button class="icon-btn" data-close title="Close (Esc)">✕</button>
+      </div>
+      <div id="review-body"></div>
+    </div>
+  </div>
+
+  <!-- ===================== HISTORY / SEARCH MODAL ===================== -->
+  <div id="modal-history" class="modal hidden" role="dialog" aria-modal="true" aria-label="Search and history">
+    <div class="modal-card wide">
+      <div class="modal-head">
+        <div>
+          <span class="eyebrow sky">Permanent memory</span>
+          <h3>📚 Search &amp; archived history</h3>
+        </div>
+        <button class="icon-btn" data-close title="Close (Esc)">✕</button>
+      </div>
+      <div class="history-bar">
+        <input id="history-search" type="search" class="input grow" placeholder="Search task titles or micro-steps…" />
+        <div class="seg" id="history-scope" role="tablist">
+          <button type="button" class="on" data-scope="archived">Archived</button>
+          <button type="button" data-scope="done">All done</button>
+          <button type="button" data-scope="all">Everything</button>
+        </div>
+      </div>
+      <div id="history-meta" class="dim small mono mt"></div>
+      <div id="history-list" class="history-list mt"></div>
     </div>
   </div>
 

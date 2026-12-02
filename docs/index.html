@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Task Crumb — Local-first ADHD task board</title>
+  <meta name="description" content="An opinionated, fully local ADHD task board in one ~15 MB Go binary. Answers how do I start?, not just what do I have to do?" />
+  <meta name="theme-color" content="#0b0d10" />
+  <style>
+    :root {
+      --bg: #0b0d10;
+      --cockpit: #12151b;
+      --panel: #181c24;
+      --line: #262c38;
+      --line-2: #3b4456;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --dim: #64748b;
+      --amber: #fbbf24;
+      --amber-2: #fde68a;
+      --sky: #38bdf8;
+      --emerald: #34d399;
+      --quick: #a3e635;
+      --rose: #fb7185;
+      --violet: #a78bfa;
+      --sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, system-ui, sans-serif;
+      --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      color-scheme: dark;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background-color: var(--bg);
+      background-image:
+        radial-gradient(circle at 18% 8%, rgba(251, 191, 36, .06) 0%, transparent 40%),
+        radial-gradient(circle at 82% 16%, rgba(56, 189, 248, .05) 0%, transparent 42%),
+        linear-gradient(to right, rgba(255, 255, 255, .02) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(255, 255, 255, .02) 1px, transparent 1px);
+      background-size: 100% 100%, 100% 100%, 28px 28px, 28px 28px;
+      color: var(--text);
+      font: 15px/1.6 var(--sans);
+    }
+    a { color: inherit; }
+    button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+    code, pre { font-family: var(--mono); }
+
+    .wrap { max-width: 1040px; margin: 0 auto; padding: 0 20px; }
+
+    /* Header */
+    header {
+      position: sticky; top: 0; z-index: 20;
+      background: rgba(11, 13, 16, .88); backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--line);
+    }
+    .nav {
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+      padding: 12px 20px; max-width: 1040px; margin: 0 auto;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; text-decoration: none; font-weight: 700; letter-spacing: -.01em; }
+    .brand svg { width: 30px; height: 30px; border-radius: 7px; border: 1px solid rgba(251, 191, 36, .4); }
+    .brand span { color: var(--amber); }
+    .nav-links { display: flex; align-items: center; gap: 18px; font: 13px var(--mono); color: var(--muted); }
+    .nav-links a { text-decoration: none; }
+    .nav-links a:hover { color: var(--text); }
+    @media (max-width: 600px) { .nav-links a.hide-sm { display: none; } }
+
+    /* Hero */
+    .hero { padding: 56px 0 40px; text-align: center; }
+    .eyebrow {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 4px 12px; border-radius: 999px;
+      background: rgba(251, 191, 36, .1); border: 1px solid rgba(251, 191, 36, .35);
+      color: var(--amber-2); font: 600 11px var(--mono); letter-spacing: .06em; text-transform: uppercase;
+    }
+    .hero h1 {
+      margin: 18px auto 12px; max-width: 760px;
+      font-size: clamp(30px, 5vw, 48px); line-height: 1.12; letter-spacing: -.03em;
+    }
+    .hero h1 em { font-style: normal; color: var(--amber); }
+    .hero p.lead {
+      margin: 0 auto 26px; max-width: 620px; color: var(--muted); font-size: 16.5px;
+    }
+    .cta-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-bottom: 36px; }
+    .btn {
+      display: inline-flex; align-items: center; gap: 8px; padding: 11px 18px;
+      border-radius: 9px; font-weight: 600; font-size: 14px; text-decoration: none;
+      transition: background .15s, border-color .15s, transform .15s;
+    }
+    .btn-amber { background: var(--amber); color: var(--bg); }
+    .btn-amber:hover { background: #fcd34d; transform: translateY(-1px); }
+    .btn-ghost { background: var(--panel); border: 1px solid var(--line); color: var(--text); }
+    .btn-ghost:hover { border-color: var(--line-2); background: #1f2430; }
+
+    .shot {
+      border-radius: 14px; padding: 8px;
+      background: var(--cockpit); border: 1px solid var(--line);
+      box-shadow: 0 28px 60px rgba(0, 0, 0, .55);
+    }
+    .shot img { display: block; width: 100%; height: auto; border-radius: 8px; }
+
+    /* Sections */
+    section { padding: 48px 0; }
+    .sec-head { margin-bottom: 22px; }
+    .sec-head h2 { margin: 0 0 6px; font-size: 24px; letter-spacing: -.02em; }
+    .sec-head p { margin: 0; color: var(--muted); }
+
+    /* Feature Grid */
+    .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+    @media (max-width: 860px) { .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 560px) { .grid { grid-template-columns: 1fr; } }
+    .card {
+      padding: 18px; border-radius: 12px;
+      background: rgba(24, 28, 36, .78); border: 1px solid var(--line);
+    }
+    .card .tag {
+      display: inline-block; margin-bottom: 10px;
+      font: 700 11px var(--mono); padding: 2px 8px; border-radius: 5px;
+      background: var(--cockpit); border: 1px solid var(--line);
+    }
+    .t-amber { color: var(--amber); border-color: rgba(251, 191, 36, .35) !important; }
+    .t-quick { color: var(--quick); border-color: rgba(163, 230, 53, .35) !important; }
+    .t-sky { color: var(--sky); border-color: rgba(56, 189, 248, .35) !important; }
+    .t-emerald { color: var(--emerald); border-color: rgba(52, 211, 153, .35) !important; }
+    .t-violet { color: var(--violet); border-color: rgba(167, 139, 250, .35) !important; }
+    .t-rose { color: var(--rose); border-color: rgba(251, 113, 133, .35) !important; }
+    .card h3 { margin: 0 0 6px; font-size: 16px; }
+    .card p { margin: 0; font-size: 13.5px; color: var(--muted); }
+
+    /* Install Tabs */
+    .install-box {
+      border-radius: 14px; background: var(--cockpit); border: 1px solid var(--line); overflow: hidden;
+    }
+    .tabs {
+      display: flex; flex-wrap: wrap; gap: 4px; padding: 10px 12px;
+      border-bottom: 1px solid var(--line); background: rgba(11, 13, 16, .45);
+    }
+    .tabs button {
+      padding: 6px 12px; border-radius: 7px; font: 600 12px var(--mono); color: var(--muted);
+    }
+    .tabs button:hover { color: var(--text); }
+    .tabs button[aria-selected="true"] {
+      background: var(--panel); color: var(--amber); border: 1px solid rgba(251, 191, 36, .35);
+    }
+    .tab-panel { padding: 18px 20px; }
+    .tab-panel[hidden] { display: none; }
+    .tab-panel p { margin: 0 0 12px; font-size: 14px; color: var(--muted); }
+    .tab-panel p code {
+      background: var(--bg); border: 1px solid var(--line); padding: 1px 6px; border-radius: 4px; font-size: 12px; color: var(--amber-2);
+    }
+
+    .code-wrap {
+      position: relative; margin: 10px 0 14px; border-radius: 10px;
+      background: var(--bg); border: 1px solid var(--line);
+    }
+    .code-wrap pre {
+      margin: 0; padding: 14px 76px 14px 14px; overflow-x: auto;
+      font-size: 12.5px; line-height: 1.55; color: #cbd5e1;
+    }
+    .copy-btn {
+      position: absolute; top: 10px; right: 10px;
+      padding: 4px 10px; border-radius: 6px; font: 600 11px var(--mono);
+      background: var(--panel); border: 1px solid var(--line); color: var(--muted);
+    }
+    .copy-btn:hover { color: var(--text); border-color: var(--line-2); }
+    .copy-btn.copied { color: var(--emerald); border-color: rgba(52, 211, 153, .5); }
+
+    .note {
+      padding: 10px 12px; border-radius: 8px; font: 12px var(--mono);
+      background: rgba(56, 189, 248, .08); border: 1px solid rgba(56, 189, 248, .28); color: #bae6fd;
+    }
+
+    /* Trust bar */
+    .trust {
+      display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px;
+      padding: 18px; border-radius: 12px; background: var(--cockpit); border: 1px solid var(--line);
+    }
+    @media (max-width: 720px) { .trust { grid-template-columns: 1fr; } }
+    .trust div { font-size: 13px; color: var(--muted); }
+    .trust strong { display: block; color: var(--text); font-family: var(--mono); font-size: 12px; margin-bottom: 4px; }
+
+    footer {
+      border-top: 1px solid var(--line); padding: 24px 20px; margin-top: 20px;
+      color: var(--dim); font: 12px var(--mono);
+    }
+    .foot {
+      max-width: 1040px; margin: 0 auto;
+      display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px;
+    }
+    .foot-links { display: flex; flex-wrap: wrap; gap: 16px; }
+    .foot-links a { text-decoration: none; color: var(--muted); }
+    .foot-links a:hover { color: var(--text); }
+  </style>
+</head>
+<body>
+  <header>
+    <nav class="nav">
+      <a class="brand" href="#">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" aria-hidden="true">
+          <rect width="512" height="512" rx="112" fill="#12151b"/>
+          <g fill="#fbbf24">
+            <path d="M122 233 174 157 264 142 280 192 325 206 347 263 321 337 254 371 174 350 121 293Z"/>
+            <path d="M313 137 357 124 376 163 346 187 312 176Z"/>
+            <path d="M379 223 412 215 426 248 400 274 372 254Z"/>
+          </g>
+          <g fill="#12151b">
+            <circle cx="190" cy="225" r="12"/>
+            <circle cx="269" cy="252" r="15"/>
+            <circle cx="213" cy="303" r="13"/>
+          </g>
+        </svg>
+        <span>TASK <span>CRUMB</span></span>
+      </a>
+      <div class="nav-links">
+        <a href="#why" class="hide-sm">Why it works</a>
+        <a href="#install">Install</a>
+        <a href="#install" data-jump-tab="mcp" class="hide-sm">MCP</a>
+        <a href="https://github.com/darshan-raul/taskcrumb" target="_blank" rel="noopener">GitHub ↗</a>
+      </div>
+    </nav>
+  </header>
+
+  <main class="wrap">
+    <section class="hero">
+      <span class="eyebrow">100% local · single ~15 MB Go binary · MIT</span>
+      <h1>Don't fight the mountain.<br/>Find the <em>2-minute doorknob</em>.</h1>
+      <p class="lead">
+        An opinionated, offline-first ADHD task board. It keeps one task in flight, pairs every card with a tiny physical first step and a flip timer, and refuses to turn into a guilt pile.
+      </p>
+      <div class="cta-row">
+        <a class="btn btn-amber" href="https://github.com/darshan-raul/taskcrumb/releases/latest" target="_blank" rel="noopener">Download latest release</a>
+        <a class="btn btn-ghost" href="#install">Install in 30 seconds ↓</a>
+      </div>
+      <div class="shot">
+        <img src="board.png" alt="Task Crumb board with Quick Wins strip, Brain Dump, Next Tiny Step, In Flight, and Dopamine Pile columns" />
+      </div>
+    </section>
+
+    <section id="why">
+      <div class="sec-head">
+        <h2>Built for starting, not grooming backlogs</h2>
+        <p>Every rule on the board exists to lower activation energy and fight time blindness.</p>
+      </div>
+      <div class="grid">
+        <article class="card">
+          <span class="tag t-amber">SINGLE-THREAD</span>
+          <h3>One task In Flight</h3>
+          <p>Moving a sticky into <em>In Flight</em> automatically bumps the previous one back to the top of <em>Next</em>. One lane, zero illusions.</p>
+        </article>
+        <article class="card">
+          <span class="tag t-amber">2-MIN DOORKNOB</span>
+          <h3>Shrink &amp; Flip Timer</h3>
+          <p>Each card highlights its first physical micro-step with a ▶ flip clock. Still stuck? Hit <em>Shrink</em> to insert an even tinier step in front.</p>
+        </article>
+        <article class="card">
+          <span class="tag t-quick">⚡ QUICK WINS · ≤10M</span>
+          <h3>Small chores get louder</h3>
+          <p>Tasks under 10 minutes live above the board and never drift away—they turn amber after 2 days and pulse 🔥 after 4. Hit <code>B</code> to Blitz.</p>
+        </article>
+        <article class="card">
+          <span class="tag t-violet">↻ NO GUILT PILE</span>
+          <h3>Routines &amp; Someday drift</h3>
+          <p>Untouched brain-dump items drift to <em>Someday</em> after 7 days. Recurring tasks only schedule their next date once completed.</p>
+        </article>
+        <article class="card">
+          <span class="tag t-emerald">REVIEW &amp; HISTORY</span>
+          <h3>Wind down &amp; search</h3>
+          <p>Press <code>R</code> for a 30-second Daily Review to bank wins and pick tomorrow's doorknob. Press <code>F</code> to search archived stickies anytime.</p>
+        </article>
+        <article class="card">
+          <span class="tag t-sky">CLI + MCP</span>
+          <h3>Stay in your terminal</h3>
+          <p>Capture with <code>taskcrumb add</code> or connect Claude Code, Cursor, and Antigravity via <code>taskcrumb mcp</code> with live SSE sync.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="install">
+      <div class="sec-head">
+        <h2>Install in 30 seconds</h2>
+        <p>Portable binary with embedded SQLite and web UI. Pick your OS or wire up MCP.</p>
+      </div>
+
+      <div class="install-box">
+        <div class="tabs" role="tablist" aria-label="Install method">
+          <button type="button" role="tab" aria-selected="true" data-tab="linux">Linux</button>
+          <button type="button" role="tab" aria-selected="false" data-tab="macos">macOS</button>
+          <button type="button" role="tab" aria-selected="false" data-tab="windows">Windows</button>
+          <button type="button" role="tab" aria-selected="false" data-tab="source">From source</button>
+          <button type="button" role="tab" aria-selected="false" data-tab="mcp">MCP (AI agents)</button>
+        </div>
+
+        <div class="tab-panel" data-panel="linux">
+          <p>1. Make sure WebKitGTK is installed (<code>libwebkit2gtk-4.1-0</code> on Debian/Ubuntu, <code>webkit2gtk4.1</code> on Fedora, or <code>webkit2gtk-4.1</code> on Arch).</p>
+          <p>2. Download the <code>linux-amd64</code> or <code>linux-arm64</code> archive from <a href="https://github.com/darshan-raul/taskcrumb/releases/latest" target="_blank" rel="noopener">GitHub Releases</a>, extract it, and run:</p>
+          <div class="code-wrap">
+            <pre><code>tar -xzf taskcrumb-*-linux-amd64.tar.gz
+cd taskcrumb-*-linux-amd64
+./taskcrumb
+
+# Optional: install as a per-user systemd service + desktop launcher
+scripts/install.sh ./taskcrumb</code></pre>
+            <button type="button" class="copy-btn">Copy</button>
+          </div>
+          <div class="note">Data lives at <code>~/.local/share/taskcrumb/data/taskcrumb.db</code> with daily verified backups.</div>
+        </div>
+
+        <div class="tab-panel" data-panel="macos" hidden>
+          <p>Download <code>darwin-arm64</code> (Apple Silicon) or <code>darwin-amd64</code> (Intel) from <a href="https://github.com/darshan-raul/taskcrumb/releases/latest" target="_blank" rel="noopener">GitHub Releases</a>, extract it, clear the Gatekeeper quarantine flag (unsigned build), and open <strong>Task Crumb.app</strong>:</p>
+          <div class="code-wrap">
+            <pre><code>tar -xzf taskcrumb-*-darwin-arm64.tar.gz
+cd taskcrumb-*-darwin-arm64
+xattr -dr com.apple.quarantine "Task Crumb.app"
+open "Task Crumb.app"</code></pre>
+            <button type="button" class="copy-btn">Copy</button>
+          </div>
+          <div class="note">Data lives in <code>~/Library/Application Support/Task Crumb/data/</code>.</div>
+        </div>
+
+        <div class="tab-panel" data-panel="windows" hidden>
+          <p>Download <code>windows-amd64.zip</code> (or <code>windows-arm64.zip</code>) from <a href="https://github.com/darshan-raul/taskcrumb/releases/latest" target="_blank" rel="noopener">GitHub Releases</a>, extract it, and double-click <code>taskcrumb.exe</code> (requires Microsoft Edge WebView2 Runtime, built into Windows 11).</p>
+          <div class="code-wrap">
+            <pre><code>Expand-Archive taskcrumb-*-windows-amd64.zip -DestinationPath .\taskcrumb
+.\taskcrumb\taskcrumb-*-windows-amd64\taskcrumb.exe</code></pre>
+            <button type="button" class="copy-btn">Copy</button>
+          </div>
+          <div class="note">Unsigned binary: if SmartScreen asks, click <strong>More info → Run anyway</strong>. Data lives in <code>%LOCALAPPDATA%\Task Crumb\data\</code>.</div>
+        </div>
+
+        <div class="tab-panel" data-panel="source" hidden>
+          <p>Requires Go 1.25+ and zero C toolchain (SQLite runs as embedded WASM via <code>wazero</code>):</p>
+          <div class="code-wrap">
+            <pre><code>git clone https://github.com/darshan-raul/taskcrumb.git
+cd taskcrumb
+CGO_ENABLED=0 go build -o taskcrumb .
+./taskcrumb</code></pre>
+            <button type="button" class="copy-btn">Copy</button>
+          </div>
+          <p>Or try it immediately in memory without touching disk: <code>TASKCRUMB_DB=:memory: ./taskcrumb</code></p>
+        </div>
+
+        <div class="tab-panel" data-panel="mcp" hidden>
+          <p>Add Task Crumb as a local stdio MCP server in Claude Code, Cursor, or Antigravity so your coding agent can break tasks into 2-minute micro-steps and tick them off live:</p>
+          <div class="code-wrap">
+            <pre><code>{
+  "mcpServers": {
+    "taskcrumb": {
+      "command": "/path/to/taskcrumb",
+      "args": ["mcp"]
+    }
+  }
+}</code></pre>
+            <button type="button" class="copy-btn">Copy</button>
+          </div>
+          <p>Or capture straight from any shell / global hotkey:</p>
+          <div class="code-wrap">
+            <pre><code>taskcrumb add -q -s "Open invoice PDF" "Pay internet bill"</code></pre>
+            <button type="button" class="copy-btn">Copy</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <div class="trust">
+        <div>
+          <strong>REAL SQLITE + DAILY BACKUPS</strong>
+          Your board is a plain SQLite file with daily <code>VACUUM INTO</code> snapshots checked with <code>PRAGMA quick_check</code>, plus a read-only SQL inspector built in.
+        </div>
+        <div>
+          <strong>LOCALHOST SECURITY MODEL</strong>
+          Binds <code>127.0.0.1</code> only, blocks DNS rebinding via strict <code>Host</code>/<code>Origin</code> checks, requires <code>X-Task-Crumb: 1</code> on writes, and enforces a strict CSP.
+        </div>
+        <div>
+          <strong>ZERO ACCOUNTS OR TELEMETRY</strong>
+          No cloud sync, no login, no external font or script requests. Everything works offline in a single binary.
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="foot">
+      <span>Task Crumb · MIT License © 2026 Darshan Raul</span>
+      <div class="foot-links">
+        <a href="https://github.com/darshan-raul/taskcrumb" target="_blank" rel="noopener">Repository</a>
+        <a href="https://github.com/darshan-raul/taskcrumb/releases" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/darshan-raul/taskcrumb/blob/main/README.md" target="_blank" rel="noopener">Docs</a>
+        <a href="https://github.com/darshan-raul/taskcrumb/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    const tabs = [...document.querySelectorAll('[data-tab]')];
+    const panels = [...document.querySelectorAll('[data-panel]')];
+    function showTab(name) {
+      tabs.forEach(t => t.setAttribute('aria-selected', String(t.dataset.tab === name)));
+      panels.forEach(p => { p.hidden = p.dataset.panel !== name; });
+    }
+    tabs.forEach(t => t.addEventListener('click', () => showTab(t.dataset.tab)));
+    document.querySelectorAll('[data-jump-tab]').forEach(a => {
+      a.addEventListener('click', () => showTab(a.dataset.jumpTab));
+    });
+
+    // Auto-select the visitor's OS tab on load.
+    const ua = navigator.userAgent.toLowerCase();
+    if (ua.includes('mac')) showTab('macos');
+    else if (ua.includes('win')) showTab('windows');
+
+    document.querySelectorAll('.copy-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const code = btn.parentElement.querySelector('pre').innerText;
+        try {
+          await navigator.clipboard.writeText(code);
+          btn.textContent = 'Copied ✓';
+          btn.classList.add('copied');
+          setTimeout(() => {
+            btn.textContent = 'Copy';
+            btn.classList.remove('copied');
+          }, 1600);
+        } catch {
+          btn.textContent = 'Select & copy';
+        }
+      });
+    });
+  </script>
+</body>
+</html>

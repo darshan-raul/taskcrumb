@@ -1,7 +1,7 @@
 /* Task Crumb service worker: caches the app shell so the window opens even if
    the local server is restarting. Data (/api/*) is never cached — SQLite on disk
    is the single source of truth. */
-const CACHE = 'taskcrumb-shell-v1';
+const CACHE = 'taskcrumb-shell-v3';
 const SHELL = [
   '/', '/index.html', '/app.css', '/app.js', '/manifest.webmanifest',
   '/icons/icon.svg', '/icons/icon-192.png', '/icons/icon-512.png',

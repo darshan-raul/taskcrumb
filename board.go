@@ -12,6 +12,8 @@ import (
 var statuses = []string{"inbox", "quick", "next", "focus", "done", "someday"}
 var colors = []string{"amber", "cyan", "emerald", "violet", "rose"}
 var themes = []string{"coral", "amber", "cyan", "mint", "violet", "mono"}
+var repeats = []string{"daily", "weekdays", "weekly"}
+var repeatTargets = []string{"quick", "next", "inbox"}
 var okResult = row{"ok": true}
 
 func textValue(value any) string { result, _ := value.(string); return result }
@@ -78,12 +80,21 @@ func truth(value any) bool {
 
 func (s *store) board() row {
 	moved := []row{}
+	surfaced := []row{}
 	s.tx(func() {
+		now := timestamp()
+		for _, due := range s.query("SELECT id,title,status FROM tasks WHERE deleted_at IS NULL AND archived_at IS NULL AND available_on IS NOT NULL AND available_on <= date('now','localtime') ORDER BY available_on,id") {
+			id := due["id"].(int64)
+			status := due["status"].(string)
+			s.exec("UPDATE tasks SET available_on=NULL,status_changed_at=?,updated_at=? WHERE id=?", now, now, id)
+			s.rank(s.column(status, -1), false)
+			s.event(id, "surfaced", status, status, "scheduled", now)
+			surfaced = append(surfaced, due)
+		}
 		days := intDefault(s.settings()["someday_days"], 7)
 		if days <= 0 {
 			return
 		}
-		now := timestamp()
 		for _, task := range s.query("SELECT id,title FROM tasks WHERE status='inbox' AND "+live+
 			" AND julianday('now')-julianday(MAX(status_changed_at,updated_at))>? ORDER BY position", days) {
 			id := task["id"].(int64)
@@ -93,19 +104,22 @@ func (s *store) board() row {
 		}
 	})
 	tasks := s.query("SELECT t.*, COALESCE((SELECT SUM(seconds) FROM time_logs WHERE task_id=t.id),0) AS spent_seconds FROM tasks t WHERE " + live + " ORDER BY status,position,id")
+	upcoming := s.query("SELECT t.*, 0 AS spent_seconds FROM tasks t WHERE deleted_at IS NULL AND archived_at IS NULL AND available_on > date('now','localtime') ORDER BY available_on,id")
 	steps := map[int64][]row{}
 	for _, step := range s.query("SELECT s.* FROM micro_steps s JOIN tasks t ON t.id=s.task_id WHERE t.deleted_at IS NULL AND t.archived_at IS NULL ORDER BY s.task_id,s.sort_order,s.id") {
 		id := step["task_id"].(int64)
 		steps[id] = append(steps[id], step)
 	}
-	for _, task := range tasks {
-		list := steps[task["id"].(int64)]
-		if list == nil {
-			list = []row{}
+	for _, list := range [][]row{tasks, upcoming} {
+		for _, task := range list {
+			slist := steps[task["id"].(int64)]
+			if slist == nil {
+				slist = []row{}
+			}
+			task["steps"] = slist
 		}
-		task["steps"] = list
 	}
-	return row{"tasks": tasks, "auto_someday": moved, "stats": s.stats(), "settings": s.settings(), "status": s.status()}
+	return row{"tasks": tasks, "upcoming": upcoming, "surfaced": surfaced, "auto_someday": moved, "stats": s.stats(), "settings": s.settings(), "status": s.status()}
 }
 func (s *store) stats() row {
 	today := s.one("SELECT date('now','localtime')").(string)
@@ -137,6 +151,32 @@ func (s *store) stats() row {
 	return result
 }
 
+func nextAvailableDate(today, repeat string) string {
+	day, err := time.Parse(time.DateOnly, today)
+	if err != nil {
+		day = time.Now().UTC()
+	}
+	switch repeat {
+	case "daily":
+		day = day.AddDate(0, 0, 1)
+	case "weekdays":
+		day = day.AddDate(0, 0, 1)
+		for day.Weekday() == time.Saturday || day.Weekday() == time.Sunday {
+			day = day.AddDate(0, 0, 1)
+		}
+	case "weekly":
+		day = day.AddDate(0, 0, 7)
+	}
+	return day.Format(time.DateOnly)
+}
+
+func defaultRepeatTarget(status string) string {
+	if status == "quick" {
+		return "quick"
+	}
+	return "next"
+}
+
 func (s *store) create(b row, now string) row {
 	title := required(b, "title", 500)
 	color := textValue(b["color"])
@@ -149,6 +189,20 @@ func (s *store) create(b row, now string) row {
 	}
 	if status != "inbox" && status != "quick" {
 		reject(400, "new tasks go to 'inbox' or 'quick'")
+	}
+	var repeat, repeatTarget any
+	if r := textValue(b["repeat"]); r != "" {
+		if !slices.Contains(repeats, r) {
+			reject(400, "repeat must be daily, weekdays, or weekly")
+		}
+		repeat = r
+		rt := textValue(b["repeat_target"])
+		if rt == "" {
+			rt = defaultRepeatTarget(status)
+		} else if !slices.Contains(repeatTargets, rt) {
+			reject(400, "repeat_target must be quick, next, or inbox")
+		}
+		repeatTarget = rt
 	}
 	var steps []any
 	if truth(b["steps"]) {
@@ -164,7 +218,7 @@ func (s *store) create(b row, now string) row {
 	} else {
 		pos = len(s.column("quick", -1))
 	}
-	id := s.exec("INSERT INTO tasks(title,status,color,position,created_at,updated_at,status_changed_at) VALUES(?,?,?,?,?,?,?)", title, status, color, pos, now, now, now)
+	id := s.exec("INSERT INTO tasks(title,status,color,position,created_at,updated_at,status_changed_at,repeat,repeat_target) VALUES(?,?,?,?,?,?,?,?,?)", title, status, color, pos, now, now, now, repeat, repeatTarget)
 	pos = 0
 	for _, value := range steps {
 		text := strings.TrimSpace(textValue(value))
@@ -178,7 +232,7 @@ func (s *store) create(b row, now string) row {
 }
 
 func (s *store) editTask(id int64, b row, now string) {
-	s.task(id)
+	t := s.activeTask(id)
 	if _, ok := b["title"]; ok {
 		s.exec("UPDATE tasks SET title=? WHERE id=?", required(b, "title", 500), id)
 	}
@@ -189,6 +243,36 @@ func (s *store) editTask(id int64, b row, now string) {
 		}
 		s.exec("UPDATE tasks SET color=? WHERE id=?", color, id)
 	}
+	if value, ok := b["repeat"]; ok {
+		r := textValue(value)
+		if r == "" {
+			s.exec("UPDATE tasks SET repeat=NULL,repeat_target=NULL WHERE id=?", id)
+		} else {
+			if !slices.Contains(repeats, r) {
+				reject(400, "repeat must be daily, weekdays, or weekly")
+			}
+			rt := textValue(t["repeat_target"])
+			if _, hasTarget := b["repeat_target"]; hasTarget {
+				rt = textValue(b["repeat_target"])
+			}
+			if rt == "" {
+				rt = defaultRepeatTarget(textValue(t["status"]))
+			} else if !slices.Contains(repeatTargets, rt) {
+				reject(400, "repeat_target must be quick, next, or inbox")
+			}
+			s.exec("UPDATE tasks SET repeat=?,repeat_target=? WHERE id=?", r, rt, id)
+		}
+	} else if value, ok := b["repeat_target"]; ok {
+		rt := textValue(value)
+		if rt == "" {
+			s.exec("UPDATE tasks SET repeat_target=NULL WHERE id=?", id)
+		} else {
+			if !slices.Contains(repeatTargets, rt) {
+				reject(400, "repeat_target must be quick, next, or inbox")
+			}
+			s.exec("UPDATE tasks SET repeat_target=? WHERE id=?", rt, id)
+		}
+	}
 	s.touch(id, now)
 }
 func (s *store) move(id int64, b row, now string) row {
@@ -197,17 +281,52 @@ func (s *store) move(id int64, b row, now string) row {
 		reject(400, "status must be one of "+strings.Join(statuses, ", "))
 	}
 	index := integer(b, "index")
-	from := s.task(id)["status"].(string)
+	task := s.task(id)
+	from := task["status"].(string)
 	previous := slices.Index(s.column(from, -1), id)
 	bumped := []int64{}
 	if status == "focus" {
 		bumped = s.bumpFocus(id, now)
 	}
 	s.place(id, status, index, now)
-	return row{"from": from, "from_index": previous, "bumped": bumped}
+	res := row{"from": from, "from_index": previous, "bumped": bumped}
+	if status == "done" && from != "done" {
+		if repeat := textValue(task["repeat"]); repeat != "" {
+			target := textValue(task["repeat_target"])
+			if !slices.Contains(repeatTargets, target) {
+				target = defaultRepeatTarget(from)
+			}
+			today := s.one("SELECT date('now','localtime')").(string)
+			nextDate := nextAvailableDate(today, repeat)
+			pos := len(s.column(target, -1))
+			spawnedID := s.exec(`INSERT INTO tasks(title,status,color,position,created_at,updated_at,status_changed_at,repeat,repeat_target,available_on)
+        VALUES(?,?,?,?,?,?,?,?,?,?)`,
+				task["title"], target, task["color"], pos, now, now, now, repeat, target, nextDate)
+			for i, step := range s.query("SELECT step_text FROM micro_steps WHERE task_id=? ORDER BY sort_order,id", id) {
+				s.addStep(spawnedID, textValue(step["step_text"]), i, false, now)
+			}
+			s.exec("UPDATE tasks SET repeat=NULL,repeat_target=NULL WHERE id=?", id)
+			s.event(spawnedID, "routine_spawned", from, target, repeat+" -> "+nextDate, now)
+			res["spawned_id"] = spawnedID
+			res["repeat"] = repeat
+			res["repeat_target"] = target
+			res["available_on"] = nextDate
+		}
+	}
+	return res
+}
+func (s *store) surfaceRoutine(id int64, now string) {
+	t := s.activeTask(id)
+	if textValue(t["available_on"]) == "" {
+		return
+	}
+	status := t["status"].(string)
+	s.exec("UPDATE tasks SET available_on=NULL,status_changed_at=?,updated_at=? WHERE id=?", now, now, id)
+	s.rank(s.column(status, -1), false)
+	s.event(id, "surfaced", status, status, "manual", now)
 }
 func (s *store) deleteTask(id int64, now string) {
-	status := s.task(id)["status"].(string)
+	status := s.activeTask(id)["status"].(string)
 	s.exec("UPDATE tasks SET deleted_at=?,updated_at=? WHERE id=?", now, now, id)
 	s.event(id, "deleted", status, nil, nil, now)
 	s.rank(s.column(status, -1), false)
@@ -244,6 +363,9 @@ func (s *store) unarchive(b row, now string) {
 			reject(400, "'ids' must be a list of integers")
 		}
 		id := int64(n)
+		if s.one("SELECT id FROM tasks WHERE id=? AND deleted_at IS NULL AND archived_at IS NOT NULL", id) == nil {
+			continue
+		}
 		s.exec("UPDATE tasks SET archived_at=NULL WHERE id=? AND deleted_at IS NULL", id)
 		s.event(id, "unarchived", "done", "done", nil, now)
 	}
@@ -383,4 +505,74 @@ func (s *store) updateSettings(b row) row {
 		s.exec("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", key, string(raw))
 	}
 	return s.settings()
+}
+
+func (s *store) firstOpenStepText(taskID int64) string {
+	return textValue(s.one("SELECT step_text FROM micro_steps WHERE task_id=? AND is_done=0 ORDER BY sort_order,id LIMIT 1", taskID))
+}
+
+func (s *store) review() row {
+	today := s.one("SELECT date('now','localtime')").(string)
+	completed := s.query(`SELECT t.id,t.title,t.status,t.color,t.completed_at,t.archived_at,
+    COALESCE((SELECT SUM(seconds) FROM time_logs WHERE task_id=t.id),0) AS spent_seconds
+    FROM tasks t WHERE t.deleted_at IS NULL AND date(t.completed_at,'localtime')=?
+    ORDER BY t.completed_at DESC, t.id DESC`, today)
+	doneUnarchived := s.one("SELECT COUNT(*) FROM tasks WHERE status='done' AND " + live)
+	var currentFocus any
+	if focusRows := s.query("SELECT id,title,status,color FROM tasks WHERE status='focus' AND " + live + " ORDER BY position,id LIMIT 1"); len(focusRows) > 0 {
+		f := focusRows[0]
+		f["first_step"] = s.firstOpenStepText(f["id"].(int64))
+		currentFocus = f
+	}
+	candidates := s.query(`SELECT id,title,status,color FROM tasks WHERE status IN ('next','quick','inbox') AND ` + live + `
+    ORDER BY CASE status WHEN 'next' THEN 0 WHEN 'quick' THEN 1 ELSE 2 END, position, id LIMIT 6`)
+	for _, c := range candidates {
+		c["first_step"] = s.firstOpenStepText(c["id"].(int64))
+	}
+	return row{
+		"today":           today,
+		"stats":           s.stats(),
+		"completed_today": completed,
+		"done_unarchived": doneUnarchived,
+		"current_focus":   currentFocus,
+		"candidates":      candidates,
+	}
+}
+
+func escapeLike(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return "%" + r.Replace(strings.ToLower(s)) + "%"
+}
+
+func (s *store) history(q, scope string, limit int) row {
+	if limit <= 0 {
+		limit = 100
+	} else if limit > 500 {
+		limit = 500
+	}
+	var where string
+	switch scope {
+	case "done":
+		where = "t.deleted_at IS NULL AND (t.status='done' OR t.archived_at IS NOT NULL)"
+	case "all":
+		where = "t.deleted_at IS NULL AND (t.available_on IS NULL OR t.available_on <= date('now','localtime'))"
+	default:
+		scope = "archived"
+		where = "t.deleted_at IS NULL AND t.archived_at IS NOT NULL"
+	}
+	args := []any{}
+	if needle := strings.TrimSpace(q); needle != "" {
+		pat := escapeLike(needle)
+		where += ` AND (LOWER(t.title) LIKE ? ESCAPE '\' OR EXISTS (SELECT 1 FROM micro_steps ms WHERE ms.task_id=t.id AND LOWER(ms.step_text) LIKE ? ESCAPE '\'))`
+		args = append(args, pat, pat)
+	}
+	total := s.one("SELECT COUNT(*) FROM tasks t WHERE "+where, args...)
+	queryArgs := append(slices.Clone(args), limit)
+	tasks := s.query(`SELECT t.id,t.title,t.status,t.color,t.repeat,t.created_at,t.updated_at,t.completed_at,t.archived_at,
+    COALESCE((SELECT SUM(seconds) FROM time_logs WHERE task_id=t.id),0) AS spent_seconds,
+    (SELECT COUNT(*) FROM micro_steps WHERE task_id=t.id) AS step_count,
+    (SELECT COUNT(*) FROM micro_steps WHERE task_id=t.id AND is_done=1) AS step_done_count
+    FROM tasks t WHERE `+where+`
+    ORDER BY COALESCE(t.archived_at,t.completed_at,t.updated_at) DESC, t.id DESC LIMIT ?`, queryArgs...)
+	return row{"tasks": tasks, "total": total, "scope": scope}
 }

@@ -158,6 +158,11 @@ func (s *store) importDB(raw []byte) (result row) {
 				skipped++
 				continue
 			}
+			title := strings.TrimSpace(importText(task["title"]))
+			if title == "" {
+				skipped++
+				continue
+			}
 			status := textValue(task["status"])
 			if !slices.Contains(statuses, status) {
 				status = "inbox"
@@ -180,8 +185,18 @@ func (s *store) importDB(raw []byte) (result row) {
 					completed = now
 				}
 			}
-			id := s.exec(`INSERT INTO tasks(title,status,color,position,created_at,updated_at,status_changed_at,completed_at,archived_at)
-      VALUES(?,?,?,?,?,?,?,?,?)`, limitText(importText(task["title"]), 500), status, color, len(s.column(status, -1)), created, now, now, completed, task["archived_at"])
+			var repeat, repeatTarget, availableOn any
+			if r := textValue(task["repeat"]); slices.Contains(repeats, r) {
+				repeat = r
+				if rt := textValue(task["repeat_target"]); slices.Contains(repeatTargets, rt) {
+					repeatTarget = rt
+				}
+			}
+			if avail := textValue(task["available_on"]); avail != "" {
+				availableOn = avail
+			}
+			id := s.exec(`INSERT INTO tasks(title,status,color,position,created_at,updated_at,status_changed_at,completed_at,archived_at,repeat,repeat_target,available_on)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, limitText(title, 500), status, color, len(s.column(status, -1)), created, now, now, completed, task["archived_at"], repeat, repeatTarget, availableOn)
 			group := steps[task["id"]]
 			for i, step := range group {
 				s.addStep(id, step.text, i, step.done, now)
@@ -200,7 +215,7 @@ type importedStep struct {
 
 func importText(v any) string {
 	if v == nil {
-		return "None"
+		return ""
 	}
 	return fmt.Sprint(v)
 }

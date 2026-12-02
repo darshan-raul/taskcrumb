@@ -8,10 +8,14 @@ An opinionated, fully local ADHD task board. It answers *how do I start?*, not j
 - **Every task has a 2-minute doorknob.** The first unchecked micro-step is the thing you start with. Stuck? *Shrink* inserts a tinier step in front of it.
 - **Flip timer per micro-step.** Press ▶ on any step to get a big flip clock that ticks. When time is up you choose *✓ Step done*, *+5m*, or *guilt-free break*. Finishing a step offers to start the next one.
 - **⚡ Quick Wins strip.** A separate bucket above the board for tasks that take 10 minutes or less *in total*: the ones that rot in oblivion because they never feel urgent. They **never drift to Someday**. Instead they get louder as they wait (amber after 2 days, a pulsing 🔥 after 4), and the strip tells you how long you've been carrying them. **⚡ Blitz** (`B`) starts the oldest one on a 5-minute timer; *✓ Done* banks it and offers the next-oldest. Capture one with the **⚡ ≤10m** toggle or `Shift+Enter`.
+- **↻ Recurring routines.** Mark any task or Quick Win as *Daily*, *Weekdays*, or *Weekly* (and choose its respawn column—*Quick Wins*, *Next Tiny Step*, or *Brain Dump*—in *Break down*). Completing it schedules the next instance quietly for its future date in *Upcoming routines*—no overdue red badges or guilt counters—where you can also pull it onto the board early with *↗ Now*.
+- **🌅 Daily wind-down review (`R`).** A lightweight summary of what you finished today, a one-click *Archive done*, and a shortlist to pick tomorrow's first *In Flight* doorknob.
+- **📚 Search & archived history (`F`).** Search across archived, done, and active stickies by title or micro-step, and restore or reopen anything without touching SQL.
 - **Mindful clock.** A big flip clock of the current time, with a soft re-orientation chime every N minutes. It helps with time blindness.
 - **Someday drawer.** Brain-dump items you haven't touched for 7 days drift into Someday, so the inbox doesn't turn into a guilt pile.
 - **Dopamine stats.** Shows a streak, tasks done today and this week, steps done today, and time focused today. *Archive* hides done stickies but keeps them in history.
 - **Undo everything.** Delete, archive, move, trim and step changes all show an Undo toast, and `Ctrl+Z` / `U` also undo.
+- **Multi-window live sync & CLI capture.** Open desktop and browser views stay in sync automatically via SSE (`/api/events`). Capture from any terminal or global OS hotkey with `taskcrumb add [-q] [-s "first step"] [-r daily|weekdays|weekly] "Task title"`.
 - **Your data is a real SQLite file on disk.** It gets daily `VACUUM INTO` backups (the last 14 are kept), plus a backup before every import.
 
 ## Run on Linux, Windows or macOS
@@ -25,8 +29,8 @@ the service keeps running after you close the window.
 | Desktop | Window runtime |
 | --- | --- |
 | Linux | GTK 3 and WebKitGTK 4.1 or 4.0. On Debian/Ubuntu install `libwebkit2gtk-4.1-0`, on Fedora `webkit2gtk4.1`, or on Arch/Manjaro `webkit2gtk-4.1`. Requires a graphical session. |
-| Windows | Microsoft Edge WebView2 Evergreen Runtime. Install it if the launcher reports that it is missing. |
-| macOS | The system AppKit and WebKit frameworks. This local build is unsigned for distribution and has not been notarized. |
+| Windows | Microsoft Edge WebView2 Evergreen Runtime. Install it if the launcher reports that it is missing. Unsigned binary: if SmartScreen prompts, choose **More info → Run anyway**. |
+| macOS | The system AppKit and WebKit frameworks. This build is unsigned/unnotarized: run `xattr -dr com.apple.quarantine "Task Crumb.app"` (or Right-click → Open) on first launch. |
 
 | OS | Default data directory |
 | --- | --- |
@@ -40,7 +44,8 @@ offline after the window runtime is installed. Desktop and browser views use
 the same SQLite board. Each keeps its own active timer, browser permissions,
 and Someday drawer preference. Finish an existing browser timer in its
 original window. Use `--no-browser` to run just the local service and open
-`http://127.0.0.1:47321/` manually if desired.
+`http://127.0.0.1:47321/` manually if desired, `--view timer` or `--view mindful`
+to launch straight into a flip-clock view, or `--version` to print the version.
 
 ### Install a Linux user service
 
@@ -66,6 +71,7 @@ and `TASKCRUMB_BACKUP_KEEP` configure both standalone runs and service installs.
 ### Build and verify
 
 ```bash
+CGO_ENABLED=0 go test -v ./...
 CGO_ENABLED=0 go build -o taskcrumb .
 TASKCRUMB_DB=:memory: ./taskcrumb --no-browser
 python3 scripts/release.py 3.1.0
@@ -74,6 +80,35 @@ python3 scripts/release.py 3.1.0
 The release command produces Linux, Windows and macOS archives for x64 and
 ARM64 and writes SHA-256 checksums. Release builds include the
 checksum-verified fonts and the generated PNG icons.
+
+### Quick-capture CLI
+
+Capture a task from any terminal or bind it to an OS-level global shortcut:
+
+```bash
+./taskcrumb add "Migrate OAuth tokens"
+./taskcrumb add -q -s "Fill watering can" -r daily "Water plants"
+./taskcrumb add -c cyan -s "Open invoice PDF" "Pay internet bill"
+```
+
+Flags: `-q` / `--quick` (capture into Quick Wins ≤10m), `-s` / `--step` (first 2-minute micro-step), `-c` / `--color` (`amber`, `cyan`, `emerald`, `violet`, `rose`), and `-r` / `--repeat` (`daily`, `weekdays`, `weekly`). When the local server is already running for your database, `add` posts to it so open windows update live; otherwise it locks and writes to SQLite directly.
+
+### MCP server (Claude Code, Cursor, Antigravity)
+
+Run `taskcrumb mcp` as a local stdio MCP server so coding agents can read your board, break daunting tasks into 2-minute micro-steps, tick steps off, and capture Quick Wins without leaving your editor:
+
+```json
+{
+  "mcpServers": {
+    "taskcrumb": {
+      "command": "/path/to/taskcrumb",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Available tools: `get_board`, `get_focus`, `capture_task`, `break_down_task` (supports `prepend: true` to shrink the first step), `complete_step`, `move_task`, `edit_task`, `daily_review`, and `search_history`. It honors `TASKCRUMB_DB`, `TASKCRUMB_PORT`, and `TASKCRUMB_DATA_DIR`, pushes live updates over SSE when the local server is running, or opens the `flock`-guarded SQLite file directly when it isn't. It communicates strictly over local stdio and opens no network ports.
 
 ## Keyboard
 
@@ -91,6 +126,8 @@ checksum-verified fonts and the generated PNG icons.
 | `T` | Flip timer for the selected sticky's first step |
 | `Space` | Start / pause the timer |
 | `M` | Mindful clock |
+| `R` | Daily wind-down review |
+| `F` | Search & archived history |
 | `Del` | Delete (undoable) |
 | `Ctrl+Z` / `U` | Undo |
 
@@ -99,11 +136,11 @@ Inside the timer: `Space` start/pause · `D` step done · `←→` ±1 min · `R
 ## Data, backups, migration
 
 - Settings ⚙ shows where the DB and backups live, lets you **back up now**, **export** a `.sqlite` file, and **import** one.
-- Import **merges** into your board. It accepts Task Crumb `.sqlite` exports.
+- Import **merges** tasks, micro-steps, and repeat metadata into your board from Task Crumb `.sqlite` exports (time logs and event history stay with the original database).
 - `SQL` opens a **read-only** console. Useful queries are preset: events, time per day, done per day.
 - Before restoring, note the database path in Settings and run `systemctl --user stop taskcrumb`. Move the current database and any matching `-wal` and `-shm` files to a separate directory. Copy a verified backup to the original database path, then run `systemctl --user start taskcrumb`.
 
-Schema (`PRAGMA user_version` = 2; v2 added the `quick` status. Upgrades take a `pre-migrate` backup first): `tasks`, `micro_steps`, `task_events` (append-only history of every move, step change and archive), `time_logs` (focus and mindful sessions), `settings`.
+Schema (`PRAGMA user_version` = 3; v2 added `quick` status, v3 added `repeat`, `repeat_target`, and `available_on`. Upgrades take a `pre-migrate` backup first): `tasks`, `micro_steps`, `task_events` (append-only history of every move, step change and archive), `time_logs` (focus and mindful sessions), `settings`.
 
 ## Security model
 
@@ -112,6 +149,7 @@ Schema (`PRAGMA user_version` = 2; v2 added the `quick` status. Upgrades take a 
 - Every write needs an `X-Task-Crumb: 1` header. The server validates `Origin` when the client sends it. The server declines cross-origin preflights.
 - A strict CSP is set: no inline scripts and no third-party origins. Nothing is loaded from the internet at runtime. The fonts are embedded with their license notices.
 - The user service runs with `UMask=0077`. The executable creates new Unix data directories and database snapshots with owner-only permissions.
+- `taskcrumb mcp` runs strictly over local stdio and opens no listening network ports.
 
 ## Troubleshooting
 
@@ -121,3 +159,7 @@ journalctl --user -u taskcrumb -f
 ```
 
 If the board shows *"Can't reach the local server"*, the service isn't running. The page retries on its own.
+
+## License
+
+[MIT](LICENSE) © 2026 Darshan Raul

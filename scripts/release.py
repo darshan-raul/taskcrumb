@@ -67,6 +67,7 @@ def main():
                      "-o", binary, "."], cwd=ROOT, env=env, check=True,
                 )
                 files = mac_bundle(binary, args.version) if os_name == "darwin" else [(binary, name)]
+                files.append((ROOT / "LICENSE", "LICENSE"))
                 files.append((ROOT / "README.md", "README.md"))
                 files.append((ROOT / "docs/board.png", "docs/board.png"))
                 if os_name == "windows":

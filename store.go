@@ -20,8 +20,8 @@ import (
 //go:embed schema/*.sql
 var migrations embed.FS
 
-const schemaVersion = 2
-const live = "deleted_at IS NULL AND archived_at IS NULL"
+const schemaVersion = 3
+const live = "deleted_at IS NULL AND archived_at IS NULL AND (available_on IS NULL OR available_on <= date('now','localtime'))"
 
 type row map[string]any
 type store struct {
@@ -229,6 +229,13 @@ func (s *store) event(id int64, event string, from, to, detail any, at string) {
 }
 func (s *store) task(id int64) row {
 	rows := s.query("SELECT * FROM tasks WHERE id=? AND "+live, id)
+	if len(rows) == 0 {
+		reject(404, fmt.Sprintf("task #%d not found", id))
+	}
+	return rows[0]
+}
+func (s *store) activeTask(id int64) row {
+	rows := s.query("SELECT * FROM tasks WHERE id=? AND deleted_at IS NULL AND archived_at IS NULL", id)
 	if len(rows) == 0 {
 		reject(404, fmt.Sprintf("task #%d not found", id))
 	}

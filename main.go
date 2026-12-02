@@ -31,7 +31,7 @@ import (
 //go:embed static
 var assets embed.FS
 
-var version = "3.1.0"
+var version = "3.2.0"
 
 type config struct {
 	host          string
@@ -145,7 +145,7 @@ const csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inl
 	"img-src 'self' data:; font-src 'self'; connect-src 'self'; media-src 'self' blob:; " +
 	"manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
-func handler(s *store, port string) http.Handler {
+func handler(ctx context.Context, s *store, port string, hub *eventHub) http.Handler {
 	mux := http.NewServeMux()
 	type action func(id int64, b row, now string) any
 	api := func(method, route string, code int, fn action) {
@@ -172,15 +172,18 @@ func handler(s *store, port string) http.Handler {
 				result = fn(id, b, timestamp())
 			} else {
 				s.tx(func() { result = fn(id, b, timestamp()) })
+				hub.notify()
 			}
 			writeJSON(w, code, result)
 		})
 	}
 	api("GET", "board", 200, func(_ int64, _ row, _ string) any { return s.board() })
 	api("GET", "status", 200, func(_ int64, _ row, _ string) any { return s.status() })
+	api("GET", "review", 200, func(_ int64, _ row, _ string) any { return s.review() })
 	api("POST", "tasks", 201, func(_ int64, b row, now string) any { return s.create(b, now) })
 	api("PATCH", "tasks/{id}", 200, func(id int64, b row, now string) any { s.editTask(id, b, now); return okResult })
 	api("POST", "tasks/{id}/move", 200, func(id int64, b row, now string) any { return s.move(id, b, now) })
+	api("POST", "tasks/{id}/surface", 200, func(id int64, _ row, now string) any { s.surfaceRoutine(id, now); return okResult })
 	api("POST", "tasks/{id}/delete", 200, func(id int64, _ row, now string) any { s.deleteTask(id, now); return okResult })
 	api("POST", "tasks/{id}/restore", 200, func(id int64, _ row, now string) any { s.restore(id, now); return okResult })
 	api("POST", "tasks/archive-done", 200, func(_ int64, _ row, now string) any { return s.archive(now) })
@@ -192,6 +195,41 @@ func handler(s *store, port string) http.Handler {
 	api("DELETE", "steps/{id}", 200, func(id int64, _ row, now string) any { return s.deleteStep(id, now) })
 	api("POST", "timelogs", 201, func(_ int64, b row, _ string) any { return s.timeLog(b) })
 	api("PUT", "settings", 200, func(_ int64, b row, _ string) any { return s.updateSettings(b) })
+	mux.HandleFunc("GET /api/history", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("q")
+		scope := r.URL.Query().Get("scope")
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		s.Lock()
+		defer s.Unlock()
+		writeJSON(w, 200, s.history(q, scope, limit))
+	})
+	mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Connection", "keep-alive")
+		w.Header().Set("X-Accel-Buffering", "no")
+		rc := http.NewResponseController(w)
+		_, _ = io.WriteString(w, ": connected\n\n")
+		_ = rc.Flush()
+		ch, unsub := hub.subscribe()
+		defer unsub()
+		ticker := time.NewTicker(25 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-ctx.Done():
+				return
+			case <-ch:
+				_, _ = io.WriteString(w, "event: board\ndata: {}\n\n")
+				_ = rc.Flush()
+			case <-ticker.C:
+				_, _ = io.WriteString(w, ": ping\n\n")
+				_ = rc.Flush()
+			}
+		}
+	})
 	mux.HandleFunc("POST /api/backup", func(w http.ResponseWriter, r *http.Request) {
 		if s.cfg.memory() {
 			reject(400, "in-memory database cannot be backed up")
@@ -221,9 +259,14 @@ func handler(s *store, port string) http.Handler {
 	})
 	mux.HandleFunc("POST /api/import", func(w http.ResponseWriter, r *http.Request) {
 		raw := readBody(w, r)
-		s.Lock()
-		defer s.Unlock()
-		writeJSON(w, 200, s.importDB(raw))
+		var res row
+		func() {
+			s.Lock()
+			defer s.Unlock()
+			res = s.importDB(raw)
+		}()
+		hub.notify()
+		writeJSON(w, 200, res)
 	})
 	mux.HandleFunc("POST /api/sql", func(w http.ResponseWriter, r *http.Request) {
 		sql := required(jsonBody(w, r), "sql", 20000)
@@ -419,7 +462,8 @@ func run(cfg config, noBrowser bool, view string) error {
 	} else {
 		go func() { defer close(backupsDone); s.backupLoop(ctx) }()
 	}
-	server := http.Server{Handler: handler(s, port), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 2 * time.Minute, IdleTimeout: 30 * time.Second}
+	hub := newEventHub()
+	server := http.Server{Handler: handler(ctx, s, port, hub), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 2 * time.Minute, IdleTimeout: 30 * time.Second}
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(listener) }()
 	log.Printf("Task Crumb %s serving %s/ (database %s)", version, address, cfg.db)
@@ -453,6 +497,18 @@ func run(cfg config, noBrowser bool, view string) error {
 
 func main() {
 	log.SetPrefix("taskcrumb: ")
+	if len(os.Args) > 1 && os.Args[1] == "add" {
+		if err := runAddCLI(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "mcp" {
+		if err := runMCP(os.Stdin, os.Stdout); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	noBrowser := flag.Bool("no-browser", false, "serve in the foreground without opening a browser")
 	windowURL := flag.String("window-url", "", "open a desktop window for a running loopback board")
 	showVersion := flag.Bool("version", false, "print the version")
